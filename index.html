@@ -28,6 +28,12 @@ canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
 #mark{position:absolute;right:66px;bottom:14px;font-size:12px;color:#d29922;pointer-events:none;text-align:right}
 .row{display:flex;justify-content:space-between;gap:16px;padding:6px 2px;border-bottom:1px solid #30363d;min-width:240px;cursor:pointer}
 .row.on{color:#ff7b72}
+.legend{position:absolute;left:8px;top:34px;font-size:11px;pointer-events:none;line-height:1.5;text-shadow:0 0 4px #000}
+body{background:#151922}
+body.light{background:#dfe4ea;color:#111}
+body.light #log,body.light .legend,body.light #banner{text-shadow:none}
+.panel label{display:flex;justify-content:space-between;gap:24px;padding:8px 0;border-bottom:1px solid #30363d}
+.panel{color:#e6edf3}
 </style>
 </head>
 <body>
@@ -36,15 +42,20 @@ canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
 <div id="top"><div id="scale"></div><button id="tL" title="Список областей">☰</button><button id="tH" title="Історія">◴</button><button id="tG" title="Сітка">▦</button><button id="tT" title="Цілі та кольори">◎</button><button id="tQ" title="Довідка">?</button><button id="tS" title="Налаштування">⚙</button></div>
 <div class="panel" id="hist" hidden></div>
 <div class="panel" id="pal" hidden><b>Колір області (обери і торкнись карти)</b></div>
-<div class="panel" id="help" hidden>Торкнись карти, щоб запустити ціль. Двома пальцями або коліщатком масштабуй, пальцем рухай. ☰ список областей: торкнись назви, щоб увімкнути тривогу вручну. 🛡 став ППО на карту. Жовта область: ціль поруч. ＋ запускає ціль у випадкове місце. ◎ фарбує області вручну. ▦ сітка, ◴ історія.</div>
-<div class="panel" id="set" hidden><button id="bA">Авто-тривога: увімк.</button><p>Свої межі (GeoJSON, наприклад районів):</p><input type="file" id="file" accept=".geojson,.json"></div>
+<div class="panel" id="help" hidden>Торкнись карти, щоб запустити ціль. Двома пальцями або коліщатком масштабуй, пальцем рухай. ☰ список областей: торкнись назви, щоб увімкнути тривогу вручну. 🛡 став ППО на карту. Жовта область: шахеди, червона: ракети. ＋ запускає ціль у випадкове місце. ◎ фарбує області вручну. ▦ сітка, ◴ історія.</div>
+<div class="panel" id="set" hidden><button id="bA">Авто-тривога: увімк.</button>
+<label>Назви областей <input type="checkbox" id="oN" checked></label>
+<label>Цілі на карті <input type="checkbox" id="oT" checked></label>
+<label>Світла тема <input type="checkbox" id="oL"></label><p>Свої межі (GeoJSON, наприклад районів):</p><input type="file" id="file" accept=".geojson,.json"></div>
 <div class="panel" id="list" hidden></div>
+<div class="legend"><span style="color:#d9584f">■</span> ракети<br><span style="color:#cca016">■</span> шахеди<br><span style="color:#a33">■</span> постійна тривога</div>
 <div id="banner"></div><div id="mark">ГРА<br>не справжні тривоги</div>
 <button id="plus">+</button></main>
 <footer>
 <button id="bS" class="on">🛵 Шахед</button>
 <button id="bR">🚀 Ракета</button>
 <button id="bU">❓ Невідома</button>
+<button id="bH">📍 Моя точка</button>
 <button id="bP">🛡 ППО (до 5)</button>
 <button id="bW">Хвиля x10</button>
 <button id="bZ">⤢ Уся карта</button>
@@ -56,7 +67,7 @@ const FILES = `05_Vinnytska:Вінницька 07_Volynska:Волинська 09
 const BASE = 'https://raw.githubusercontent.com/EugeneBorshch/ukraine_geojson/';
 const $ = id => document.getElementById(id);
 const cv = $('c'), g = cv.getContext('2d');
-let regions = [], things = [], booms = [], paint = null, zoom = 1, pan = {x:0,y:0}, defs = [], shots = [], downed = 0, launched = 0, listAt = 0, grid = false, auto = true, history = [], kind = 'S', sound = true, audio, W, H, view, last = 0;
+let regions = [], things = [], booms = [], paint = null, zoom = 1, pan = {x:0,y:0}, defs = [], shots = [], home = null, downed = 0, launched = 0, listAt = 0, grid = false, auto = true, history = [], kind = 'S', sound = true, audio, W, H, view, last = 0;
 
 async function getFile(code){
   for (const branch of ['master','main']) {
@@ -82,6 +93,7 @@ async function load(){
     regions = data.map((d,i) => ({name: FILES[i][1].replace('_',' '), geo: polys(d).map(p => p.map(ring => ring.map(([x,y]) => [x*K, -y]))), until: 0, on: false}));
     $('msg').textContent = '';
     resize();
+    regions.forEach(r => { if (/Крим|Луганська/.test(r.name)) { r.manual = r.on = true; r.since = -1e6; r.until = Infinity; } });
   } catch (e) {
     $('msg').textContent = 'Не вдалося завантажити карту. Перевір інтернет і відкрий файл у Chrome або Safari.';
   }
@@ -104,8 +116,14 @@ function resize(){
       ring.forEach(([x,y],i) => r.path[i?'lineTo':'moveTo'](x*view.s+view.x, y*view.s+view.y));
       r.path.closePath();
     }));
+    // підпис — у центрі найбільшої частини області
+    const area = ring => Math.abs(ring.reduce((t,[x,y],i) => { const [u,v] = ring[(i+1)%ring.length]; return t + x*v - u*y; },0));
+    const big = r.geo.map(p => p[0]).reduce((a,b) => area(b)>area(a) ? b : a);
+    const xs = big.map(q => q[0]), ys = big.map(q => q[1]);
+    r.cx = (Math.min(...xs)+Math.max(...xs))/2*view.s + view.x;
+    r.cy = (Math.min(...ys)+Math.max(...ys))/2*view.s + view.y;
   });
-  if (oldView) { things = []; defs = []; shots = []; booms = []; }
+  if (oldView) { home = null; things = []; defs = []; shots = []; booms = []; }
   zoom = 1; pan = {x:0,y:0};
 }
 
@@ -146,7 +164,7 @@ function frame(now){
   const dt = Math.min((now-last)/1000, .05); last = now;
   if (!view) return;
 
-  const danger = new Set(), near = new Set();
+  const danger = new Set(), rockets = new Set();
   things = things.filter(m => {
     const dx = m.tx-m.x, dy = m.ty-m.y, dist = Math.hypot(dx,dy), step = m.speed*dt;
     m.a = Math.atan2(dy,dx);
@@ -160,15 +178,18 @@ function frame(now){
     m.wob += dt*3;
     const w = m.kind==='S' ? Math.sin(m.wob)*.25*Math.min(1,dist/80) : 0;
     m.x += Math.cos(m.a+w)*step; m.y += Math.sin(m.a+w)*step;
-    const here = regionAt(m.x,m.y), goal = regionAt(m.tx,m.ty);
-    if (here) danger.add(here);
-    if (goal) danger.add(goal);
-    const R = Math.min(W,H)*.08;
-    [[R,0],[-R,0],[0,R],[0,-R]].forEach(([ax,ay]) => { const n = regionAt(m.x+ax,m.y+ay); if (n) near.add(n); });
+    // область під ціллю і всі на її шляху отримують тривогу
+    for (let k=0;k<=6;k++) {
+      const n = regionAt(m.x+(m.tx-m.x)*k/6, m.y+(m.ty-m.y)*k/6);
+      if (!n) continue;
+      danger.add(n);
+      if (m.kind === 'R') rockets.add(n);
+    }
     return true;
   });
 
   // тривога: вмикається від загрози, відбій через 4 секунди після неї
+  if (auto) rockets.forEach(r => r.rocketUntil = now+4000);
   if (auto) danger.forEach(r => {
     if (!r.manual) r.until = now+4000;
     if (!r.on) { r.on = true; r.since = now; say('🔴 Тривога: ' + r.name); beep(300,750); }
@@ -187,9 +208,10 @@ function frame(now){
   g.save(); g.translate(pan.x,pan.y); g.scale(zoom,zoom);
   const pulse = .55 + .25*Math.sin(now/220);
   regions.forEach(r => {
-    g.fillStyle = r.on ? `rgba(218,54,51,${pulse})` : r.color || (auto && near.has(r) ? '#8a6d1a' : '#343c4c');
+    // червоний — ракети, жовтий — шахеди та інші цілі
+    g.fillStyle = now < r.rocketUntil ? `rgba(217,88,79,${pulse+.2})` : r.manual ? '#802a26' : r.on ? `rgba(204,160,22,${pulse+.2})` : r.color || ($('oL').checked ? '#b7bfca' : '#3a414d');
     g.fill(r.path,'evenodd');
-    g.strokeStyle = '#6e7f91'; g.lineWidth = 1/zoom; g.stroke(r.path);
+    g.strokeStyle = '#1b202a'; g.lineWidth = 1/zoom; g.stroke(r.path);
   });
 
   if (grid) {
@@ -199,7 +221,26 @@ function frame(now){
     g.stroke();
   }
 
-  things.forEach(m => {
+  if ($('oN').checked) {
+    g.font = `bold ${11/Math.sqrt(zoom)}px system-ui`; g.textAlign = 'center';
+    g.lineJoin = 'round'; g.lineWidth = 3/zoom; g.strokeStyle = 'rgba(0,0,0,.6)'; g.fillStyle = '#fff';
+    regions.forEach(r => { g.strokeText(r.name,r.cx,r.cy); g.fillText(r.name,r.cx,r.cy); });
+  }
+  if (home) {
+    g.beginPath(); g.arc(home.x,home.y,5,0,7); g.fillStyle = '#6ea8fe'; g.fill();
+    g.setLineDash([5,5]); g.strokeStyle = '#6ea8fe'; g.lineWidth = 1.5/zoom;
+    g.beginPath(); g.arc(home.x,home.y,30,0,7); g.stroke();
+    const dist = m => Math.hypot(m.x-home.x,m.y-home.y);
+    const m = things.reduce((a,b) => !a || dist(b)<dist(a) ? b : a, null);
+    if (m) {
+      g.strokeStyle = '#7ee787'; g.beginPath(); g.moveTo(home.x,home.y); g.lineTo(m.x,m.y); g.stroke();
+      g.fillStyle = '#fff'; g.font = 'bold 12px system-ui'; g.textAlign = 'center';
+      g.fillText(Math.round(dist(m)/view.s*111.2) + ' км', (home.x+m.x)/2, (home.y+m.y)/2);
+    }
+    g.setLineDash([]);
+  }
+
+  ($('oT').checked ? things : []).forEach(m => {
     if (m.kind==='U') {
       g.fillStyle='#fff'; g.beginPath(); g.moveTo(m.x,m.y-11); g.lineTo(m.x+11,m.y+8); g.lineTo(m.x-11,m.y+8); g.fill();
       g.fillStyle='#000'; g.font='bold 12px system-ui'; g.textAlign='center'; g.fillText('?',m.x,m.y+6); return;
@@ -288,17 +329,18 @@ cv.addEventListener('pointerup', e => {
   const r = regionAt(x,y);
   if (!r) return;
   if (paint !== null) r.color = paint;
+  else if (kind === 'H') home = {x,y};
   else if (kind === 'P') { defs.push({x,y,wait:0}); if (defs.length > 5) defs.shift(); }
   else launch(x,y);
 });
 cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(pos(e), e.deltaY < 0 ? 1.15 : 1/1.15); }, {passive:false});
 
-function pick(k){ kind=k; $('bS').classList.toggle('on',k==='S'); $('bR').classList.toggle('on',k==='R'); $('bU').classList.toggle('on',k==='U'); $('bP').classList.toggle('on',k==='P'); paint = null; }
+function pick(k){ kind=k; $('bS').classList.toggle('on',k==='S'); $('bR').classList.toggle('on',k==='R'); $('bU').classList.toggle('on',k==='U'); $('bP').classList.toggle('on',k==='P'); $('bH').classList.toggle('on',k==='H'); paint = null; }
 $('bS').onclick = () => pick('S');
 $('bR').onclick = () => pick('R');
 $('bW').onclick = () => {
   if (!view) return;
-  if (kind === 'P') pick('S');
+  if (kind === 'P' || kind === 'H') pick('S');
   unlock();
   for (let n=0;n<10;) {
     const x = Math.random()*W, y = Math.random()*H;
@@ -306,7 +348,9 @@ $('bW').onclick = () => {
   }
 };
 $('bM').onclick = () => { sound = !sound; $('bM').textContent = sound ? '🔊 Звук' : '🔇 Без звуку'; };
-$('bC').onclick = () => { things = []; booms = []; defs = []; shots = []; downed = launched = 0; regions.forEach(r => { r.until = 0; r.manual = false; r.color = ''; }); };
+$('bC').onclick = () => { things = []; booms = []; defs = []; shots = []; downed = launched = 0; home = null; regions.forEach(r => { r.until = 0; r.rocketUntil = 0; r.manual = false; r.color = ''; }); };
+$('bH').onclick = () => pick('H');
+$('oL').onchange = e => document.body.classList.toggle('light', e.target.checked);
 $('bP').onclick = () => pick('P');
 $('bZ').onclick = () => { zoom = 1; pan = {x:0,y:0}; };
 $('bU').onclick = () => pick('U');
@@ -326,7 +370,7 @@ $('tG').onclick = () => { grid = !grid; $('tG').classList.toggle('on',grid); };
 $('bA').onclick = () => { auto = !auto; $('bA').textContent = 'Авто-тривога: ' + (auto?'увімк.':'вимк.'); };
 $('plus').onclick = () => {
   if (!view) return;
-  if (kind === 'P') pick('S');
+  if (kind === 'P' || kind === 'H') pick('S');
   unlock();
   for (let i=0;i<500;i++) {
     const x = Math.random()*W, y = Math.random()*H;
