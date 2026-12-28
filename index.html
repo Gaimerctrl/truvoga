@@ -19,27 +19,35 @@ canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
 #top{position:absolute;left:8px;right:8px;top:8px;display:flex;gap:6px;justify-content:flex-end;align-items:center}
 #top button{font-size:18px;min-width:44px}
 #scale{margin-right:auto;font-size:11px;border-top:2px solid #e6edf3;text-align:center;pointer-events:none}
-.panel{position:absolute;right:8px;top:60px;background:#21262d;border:1px solid #30363d;border-radius:12px;padding:10px;max-width:290px;max-height:65%;overflow:auto;font-size:14px}
-.panel[hidden]{display:none}
+.panel{z-index:2;position:absolute;right:8px;top:60px;background:#21262d;border:1px solid #30363d;border-radius:12px;padding:10px;max-width:290px;max-height:65%;overflow:auto;font-size:14px}
+[hidden]{display:none!important}
 #pal{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 #pal b{grid-column:1/-1}
 #plus{position:absolute;right:10px;bottom:10px;font-size:24px;width:48px;background:#fff;color:#000}
+#banner{position:absolute;top:64px;left:0;right:0;text-align:center;pointer-events:none;font-weight:800;font-size:20px;color:#ff7b72;text-shadow:0 0 6px #000}
+#mark{position:absolute;right:66px;bottom:14px;font-size:12px;color:#d29922;pointer-events:none;text-align:right}
+.row{display:flex;justify-content:space-between;gap:16px;padding:6px 2px;border-bottom:1px solid #30363d;min-width:240px;cursor:pointer}
+.row.on{color:#ff7b72}
 </style>
 </head>
 <body>
 <header><b>Карта тривог (гра)</b><span>Тривога в областях: <span id="count">0</span></span></header>
 <main><canvas id="c"></canvas><div id="msg">Завантажую карту…</div><div id="log"></div>
-<div id="top"><div id="scale"></div><button id="tH" title="Історія">◴</button><button id="tG" title="Сітка">▦</button><button id="tT" title="Цілі та кольори">◎</button><button id="tQ" title="Довідка">?</button><button id="tS" title="Налаштування">⚙</button></div>
+<div id="top"><div id="scale"></div><button id="tL" title="Список областей">☰</button><button id="tH" title="Історія">◴</button><button id="tG" title="Сітка">▦</button><button id="tT" title="Цілі та кольори">◎</button><button id="tQ" title="Довідка">?</button><button id="tS" title="Налаштування">⚙</button></div>
 <div class="panel" id="hist" hidden></div>
 <div class="panel" id="pal" hidden><b>Колір області (обери і торкнись карти)</b></div>
-<div class="panel" id="help" hidden>Торкнись карти, щоб запустити ціль. ＋ запускає ціль у випадкове місце. ◎ фарбує області вручну. ▦ сітка, ◴ історія.</div>
+<div class="panel" id="help" hidden>Торкнись карти, щоб запустити ціль. Двома пальцями або коліщатком масштабуй, пальцем рухай. ☰ список областей: торкнись назви, щоб увімкнути тривогу вручну. 🛡 став ППО на карту. Жовта область: ціль поруч. ＋ запускає ціль у випадкове місце. ◎ фарбує області вручну. ▦ сітка, ◴ історія.</div>
 <div class="panel" id="set" hidden><button id="bA">Авто-тривога: увімк.</button><p>Свої межі (GeoJSON, наприклад районів):</p><input type="file" id="file" accept=".geojson,.json"></div>
+<div class="panel" id="list" hidden></div>
+<div id="banner"></div><div id="mark">ГРА<br>не справжні тривоги</div>
 <button id="plus">+</button></main>
 <footer>
 <button id="bS" class="on">🛵 Шахед</button>
 <button id="bR">🚀 Ракета</button>
 <button id="bU">❓ Невідома</button>
+<button id="bP">🛡 ППО (до 5)</button>
 <button id="bW">Хвиля x10</button>
+<button id="bZ">⤢ Уся карта</button>
 <button id="bM">🔊 Звук</button>
 <button id="bC">Очистити</button>
 </footer>
@@ -48,7 +56,7 @@ const FILES = `05_Vinnytska:Вінницька 07_Volynska:Волинська 09
 const BASE = 'https://raw.githubusercontent.com/EugeneBorshch/ukraine_geojson/';
 const $ = id => document.getElementById(id);
 const cv = $('c'), g = cv.getContext('2d');
-let regions = [], things = [], booms = [], paint = null, grid = false, auto = true, history = [], kind = 'S', sound = true, audio, W, H, view, last = 0;
+let regions = [], things = [], booms = [], paint = null, zoom = 1, pan = {x:0,y:0}, defs = [], shots = [], downed = 0, launched = 0, listAt = 0, grid = false, auto = true, history = [], kind = 'S', sound = true, audio, W, H, view, last = 0;
 
 async function getFile(code){
   for (const branch of ['master','main']) {
@@ -97,7 +105,8 @@ function resize(){
       r.path.closePath();
     }));
   });
-  if (oldView) things = [];
+  if (oldView) { things = []; defs = []; shots = []; booms = []; }
+  zoom = 1; pan = {x:0,y:0};
 }
 
 function regionAt(x,y){
@@ -128,6 +137,7 @@ function launch(tx,ty){
   const x = side===0 ? -20 : side===1 ? W+20 : Math.random()*W;
   const y = side===2 ? -20 : side===3 ? H+20 : Math.random()*H;
   const speed = (kind==='R' ? .2 : .06) * Math.min(W,H) / 1.2;
+  launched++;
   things.push({x,y,tx,ty,kind,speed,wob:Math.random()*6});
 }
 
@@ -136,10 +146,16 @@ function frame(now){
   const dt = Math.min((now-last)/1000, .05); last = now;
   if (!view) return;
 
-  const danger = new Set();
+  const danger = new Set(), near = new Set();
   things = things.filter(m => {
     const dx = m.tx-m.x, dy = m.ty-m.y, dist = Math.hypot(dx,dy), step = m.speed*dt;
     m.a = Math.atan2(dy,dx);
+    // ППО: постріл по цілі в радіусі, влучання 60%
+    const gun = defs.find(q => q.wait <= 0 && Math.hypot(q.x-m.x,q.y-m.y) < Math.min(W,H)*.12);
+    if (gun) {
+      gun.wait = 1.2; shots.push({x:gun.x,y:gun.y,tx:m.x,ty:m.y,t:0});
+      if (Math.random() < .6) { downed++; booms.push({x:m.x,y:m.y,t:0}); say('🛡 Ціль збито'); return false; }
+    }
     if (dist <= step) { booms.push({x:m.tx,y:m.ty,t:0}); return false; }
     m.wob += dt*3;
     const w = m.kind==='S' ? Math.sin(m.wob)*.25*Math.min(1,dist/80) : 0;
@@ -147,25 +163,33 @@ function frame(now){
     const here = regionAt(m.x,m.y), goal = regionAt(m.tx,m.ty);
     if (here) danger.add(here);
     if (goal) danger.add(goal);
+    const R = Math.min(W,H)*.08;
+    [[R,0],[-R,0],[0,R],[0,-R]].forEach(([ax,ay]) => { const n = regionAt(m.x+ax,m.y+ay); if (n) near.add(n); });
     return true;
   });
 
   // тривога: вмикається від загрози, відбій через 4 секунди після неї
   if (auto) danger.forEach(r => {
-    r.until = now+4000;
-    if (!r.on) { r.on = true; say('🔴 Тривога: ' + r.name); beep(300,750); }
+    if (!r.manual) r.until = now+4000;
+    if (!r.on) { r.on = true; r.since = now; say('🔴 Тривога: ' + r.name); beep(300,750); }
   });
   regions.forEach(r => {
     if (r.on && now > r.until) { r.on = false; say('🟢 Відбій: ' + r.name); }
   });
   $('count').textContent = regions.filter(r=>r.on).length;
 
+  defs.forEach(q => q.wait -= dt);
+  const active = regions.filter(r => r.on).length;
+  $('banner').textContent = active ? 'ПОВІТРЯНА ТРИВОГА · ' + active : '';
+  if (now - listAt > 500 && !$('list').hidden) { listAt = now; drawList(now); }
+
   g.clearRect(0,0,W,H);
+  g.save(); g.translate(pan.x,pan.y); g.scale(zoom,zoom);
   const pulse = .55 + .25*Math.sin(now/220);
   regions.forEach(r => {
-    g.fillStyle = r.on ? `rgba(218,54,51,${pulse})` : r.color || '#343c4c';
+    g.fillStyle = r.on ? `rgba(218,54,51,${pulse})` : r.color || (auto && near.has(r) ? '#8a6d1a' : '#343c4c');
     g.fill(r.path,'evenodd');
-    g.strokeStyle = '#6e7f91'; g.lineWidth = 1; g.stroke(r.path);
+    g.strokeStyle = '#6e7f91'; g.lineWidth = 1/zoom; g.stroke(r.path);
   });
 
   if (grid) {
@@ -192,25 +216,89 @@ function frame(now){
     g.beginPath(); g.arc(b.x,b.y,4+b.t*35,0,7);
     g.strokeStyle = `rgba(255,166,0,${1-b.t/.7})`; g.lineWidth = 3; g.stroke();
   });
+  defs.forEach(q => {
+    g.beginPath(); g.arc(q.x,q.y,Math.min(W,H)*.12,0,7);
+    g.fillStyle = 'rgba(46,168,102,.15)'; g.fill();
+    g.font = '16px system-ui'; g.textAlign = 'center'; g.fillText('🛡',q.x,q.y+5);
+  });
+  shots = shots.filter(q => (q.t += dt) < .25);
+  shots.forEach(q => { g.beginPath(); g.moveTo(q.x,q.y); g.lineTo(q.tx,q.ty); g.strokeStyle = '#7ee787'; g.lineWidth = 2; g.stroke(); });
+  g.restore();
+}
+
+function drawList(now){
+  const box = $('list'), top = box.scrollTop;
+  box.textContent = `Запущено: ${launched} · Збито: ${downed}`;
+  [...regions].sort((a,b) => (b.on-a.on) || a.name.localeCompare(b.name,'uk')).forEach(r => {
+    const row = document.createElement('div');
+    const sec = r.on ? Math.floor((now-r.since)/1000) : 0;
+    row.className = 'row' + (r.on ? ' on' : '');
+    const left = document.createElement('span'), right = document.createElement('span');
+    left.textContent = r.name;
+    right.textContent = r.on ? `${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}` : 'спокійно';
+    row.append(left,right);
+    row.onpointerdown = () => {
+      unlock();
+      r.manual = !r.manual;
+      r.until = r.manual ? Infinity : 0;
+      if (r.manual && !r.on) { r.on = true; r.since = performance.now(); say('🔴 Тривога: ' + r.name); beep(300,750); }
+      listAt = 0;
+    };
+    box.append(row);
+  });
+  box.scrollTop = top;
 }
 
 function unlock(){
   if (!audio && window.AudioContext) audio = new AudioContext();
   if (audio) audio.resume();
 }
+const fingers = new Map();
+let moved = false;
+const pos = e => { const b = cv.getBoundingClientRect(); return {x:e.clientX-b.left, y:e.clientY-b.top}; };
+function zoomAt(c,f){
+  const z = Math.min(8, Math.max(1, zoom*f));
+  pan.x = c.x - (c.x-pan.x)*z/zoom; pan.y = c.y - (c.y-pan.y)*z/zoom; zoom = z;
+}
 cv.addEventListener('pointerdown', e => {
-  if (!view) return;
+  if (!fingers.size) moved = false;
+  fingers.set(e.pointerId, pos(e)); cv.setPointerCapture(e.pointerId);
+});
+cv.addEventListener('pointermove', e => {
+  const old = fingers.get(e.pointerId);
+  if (!old) return;
+  const p = pos(e);
+  if (fingers.size === 1) {
+    if (!moved && Math.hypot(p.x-old.x,p.y-old.y) < 6) return;
+    pan.x += p.x-old.x; pan.y += p.y-old.y;
+  } else {
+    const other = [...fingers].find(f => f[0] !== e.pointerId)[1];
+    const before = Math.hypot(old.x-other.x, old.y-other.y), after = Math.hypot(p.x-other.x, p.y-other.y);
+    if (before) zoomAt({x:(p.x+other.x)/2, y:(p.y+other.y)/2}, after/before);
+  }
+  moved = true; fingers.set(e.pointerId,p);
+});
+cv.addEventListener('pointercancel', e => fingers.delete(e.pointerId));
+cv.addEventListener('pointerup', e => {
+  const single = fingers.size === 1;
+  fingers.delete(e.pointerId);
+  if (!single || moved || !view) return;
   unlock();
-  const b = cv.getBoundingClientRect(), x = e.clientX-b.left, y = e.clientY-b.top;
+  const p = pos(e), x = (p.x-pan.x)/zoom, y = (p.y-pan.y)/zoom;
   const r = regionAt(x,y);
   if (!r) return;
-  if (paint !== null) r.color = paint; else launch(x,y);
+  if (paint !== null) r.color = paint;
+  else if (kind === 'P') { defs.push({x,y,wait:0}); if (defs.length > 5) defs.shift(); }
+  else launch(x,y);
 });
-function pick(k){ kind=k; $('bS').classList.toggle('on',k==='S'); $('bR').classList.toggle('on',k==='R'); $('bU').classList.toggle('on',k==='U'); paint = null; }
+cv.addEventListener('wheel', e => { e.preventDefault(); zoomAt(pos(e), e.deltaY < 0 ? 1.15 : 1/1.15); }, {passive:false});
+
+function pick(k){ kind=k; $('bS').classList.toggle('on',k==='S'); $('bR').classList.toggle('on',k==='R'); $('bU').classList.toggle('on',k==='U'); $('bP').classList.toggle('on',k==='P'); paint = null; }
 $('bS').onclick = () => pick('S');
 $('bR').onclick = () => pick('R');
 $('bW').onclick = () => {
   if (!view) return;
+  if (kind === 'P') pick('S');
   unlock();
   for (let n=0;n<10;) {
     const x = Math.random()*W, y = Math.random()*H;
@@ -218,13 +306,15 @@ $('bW').onclick = () => {
   }
 };
 $('bM').onclick = () => { sound = !sound; $('bM').textContent = sound ? '🔊 Звук' : '🔇 Без звуку'; };
-$('bC').onclick = () => { things = []; booms = []; regions.forEach(r => r.until = 0); };
+$('bC').onclick = () => { things = []; booms = []; defs = []; shots = []; downed = launched = 0; regions.forEach(r => { r.until = 0; r.manual = false; r.color = ''; }); };
+$('bP').onclick = () => pick('P');
+$('bZ').onclick = () => { zoom = 1; pan = {x:0,y:0}; };
 $('bU').onclick = () => pick('U');
-const PANELS = {tH:'hist', tT:'pal', tQ:'help', tS:'set'};
+const PANELS = {tL:'list', tH:'hist', tT:'pal', tQ:'help', tS:'set'};
 Object.entries(PANELS).forEach(([btn,id]) => $(btn).onclick = () => {
   const open = $(id).hidden;
   Object.values(PANELS).forEach(p => $(p).hidden = true);
-  $(id).hidden = !open;
+  $(id).hidden = !open; listAt = 0;
 });
 [['Жовтий','#e3b80f'],['Темно-жовтий','#a88a0a'],['Оранжевий','#ee8a2b'],['Червоний','#e5534b'],['Темно-червоний','#9e2b2b'],['Зелений','#2ea866'],['Фіолетовий','#9461c9'],['Скинути','']].forEach(([name,color]) => {
   const b = document.createElement('button');
@@ -236,6 +326,7 @@ $('tG').onclick = () => { grid = !grid; $('tG').classList.toggle('on',grid); };
 $('bA').onclick = () => { auto = !auto; $('bA').textContent = 'Авто-тривога: ' + (auto?'увімк.':'вимк.'); };
 $('plus').onclick = () => {
   if (!view) return;
+  if (kind === 'P') pick('S');
   unlock();
   for (let i=0;i<500;i++) {
     const x = Math.random()*W, y = Math.random()*H;
