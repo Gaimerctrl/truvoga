@@ -16,14 +16,29 @@ canvas{width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
 #msg{position:absolute;top:40%;left:0;right:0;text-align:center;padding:0 16px;color:#8b949e;pointer-events:none}
 #log{position:absolute;left:8px;bottom:8px;font-size:12px;pointer-events:none;text-shadow:0 0 4px #000}
 #count{color:#ff7b72}
+#top{position:absolute;left:8px;right:8px;top:8px;display:flex;gap:6px;justify-content:flex-end;align-items:center}
+#top button{font-size:18px;min-width:44px}
+#scale{margin-right:auto;font-size:11px;border-top:2px solid #e6edf3;text-align:center;pointer-events:none}
+.panel{position:absolute;right:8px;top:60px;background:#21262d;border:1px solid #30363d;border-radius:12px;padding:10px;max-width:290px;max-height:65%;overflow:auto;font-size:14px}
+.panel[hidden]{display:none}
+#pal{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#pal b{grid-column:1/-1}
+#plus{position:absolute;right:10px;bottom:10px;font-size:24px;width:48px;background:#fff;color:#000}
 </style>
 </head>
 <body>
 <header><b>Карта тривог (гра)</b><span>Тривога в областях: <span id="count">0</span></span></header>
-<main><canvas id="c"></canvas><div id="msg">Завантажую карту…</div><div id="log"></div></main>
+<main><canvas id="c"></canvas><div id="msg">Завантажую карту…</div><div id="log"></div>
+<div id="top"><div id="scale"></div><button id="tH" title="Історія">◴</button><button id="tG" title="Сітка">▦</button><button id="tT" title="Цілі та кольори">◎</button><button id="tQ" title="Довідка">?</button><button id="tS" title="Налаштування">⚙</button></div>
+<div class="panel" id="hist" hidden></div>
+<div class="panel" id="pal" hidden><b>Колір області (обери і торкнись карти)</b></div>
+<div class="panel" id="help" hidden>Торкнись карти, щоб запустити ціль. ＋ запускає ціль у випадкове місце. ◎ фарбує області вручну. ▦ сітка, ◴ історія.</div>
+<div class="panel" id="set" hidden><button id="bA">Авто-тривога: увімк.</button><p>Свої межі (GeoJSON, наприклад районів):</p><input type="file" id="file" accept=".geojson,.json"></div>
+<button id="plus">+</button></main>
 <footer>
 <button id="bS" class="on">🛵 Шахед</button>
 <button id="bR">🚀 Ракета</button>
+<button id="bU">❓ Невідома</button>
 <button id="bW">Хвиля x10</button>
 <button id="bM">🔊 Звук</button>
 <button id="bC">Очистити</button>
@@ -33,7 +48,7 @@ const FILES = `05_Vinnytska:Вінницька 07_Volynska:Волинська 09
 const BASE = 'https://raw.githubusercontent.com/EugeneBorshch/ukraine_geojson/';
 const $ = id => document.getElementById(id);
 const cv = $('c'), g = cv.getContext('2d');
-let regions = [], things = [], booms = [], kind = 'S', sound = true, audio, W, H, view, last = 0;
+let regions = [], things = [], booms = [], paint = null, grid = false, auto = true, history = [], kind = 'S', sound = true, audio, W, H, view, last = 0;
 
 async function getFile(code){
   for (const branch of ['master','main']) {
@@ -73,6 +88,7 @@ function resize(){
   let a=1e9,b=1e9,c=-1e9,e=-1e9;
   regions.forEach(r => r.geo.forEach(p => p[0].forEach(([x,y]) => {a=Math.min(a,x);b=Math.min(b,y);c=Math.max(c,x);e=Math.max(e,y);})));
   const s = Math.min(W/(c-a), H/(e-b)) * .9;
+  $('scale').textContent = '300 км'; $('scale').style.width = 300/111.2*s + 'px';
   view = {s, x:(W-(c-a)*s)/2 - a*s, y:(H-(e-b)*s)/2 - b*s};
   regions.forEach(r => {
     r.path = new Path2D();
@@ -92,6 +108,8 @@ function regionAt(x,y){
 function say(text){
   const div = document.createElement('div');
   div.textContent = text;
+  history.unshift(new Date().toLocaleTimeString('uk') + ' ' + text); history.length = Math.min(history.length,50);
+  $('hist').innerText = history.join('\n');
   $('log').prepend(div);
   while ($('log').children.length > 4) $('log').lastChild.remove();
 }
@@ -109,7 +127,7 @@ function launch(tx,ty){
   const side = Math.random()*4|0;
   const x = side===0 ? -20 : side===1 ? W+20 : Math.random()*W;
   const y = side===2 ? -20 : side===3 ? H+20 : Math.random()*H;
-  const speed = (kind==='S' ? .06 : .2) * Math.min(W,H) / 1.2;
+  const speed = (kind==='R' ? .2 : .06) * Math.min(W,H) / 1.2;
   things.push({x,y,tx,ty,kind,speed,wob:Math.random()*6});
 }
 
@@ -133,7 +151,7 @@ function frame(now){
   });
 
   // тривога: вмикається від загрози, відбій через 4 секунди після неї
-  danger.forEach(r => {
+  if (auto) danger.forEach(r => {
     r.until = now+4000;
     if (!r.on) { r.on = true; say('🔴 Тривога: ' + r.name); beep(300,750); }
   });
@@ -145,12 +163,23 @@ function frame(now){
   g.clearRect(0,0,W,H);
   const pulse = .55 + .25*Math.sin(now/220);
   regions.forEach(r => {
-    g.fillStyle = r.on ? `rgba(218,54,51,${pulse})` : '#1c2a3a';
+    g.fillStyle = r.on ? `rgba(218,54,51,${pulse})` : r.color || '#343c4c';
     g.fill(r.path,'evenodd');
     g.strokeStyle = '#6e7f91'; g.lineWidth = 1; g.stroke(r.path);
   });
 
+  if (grid) {
+    g.strokeStyle = 'rgba(255,255,255,.12)'; g.beginPath();
+    for (let x=0;x<W;x+=40) { g.moveTo(x,0); g.lineTo(x,H); }
+    for (let y=0;y<H;y+=40) { g.moveTo(0,y); g.lineTo(W,y); }
+    g.stroke();
+  }
+
   things.forEach(m => {
+    if (m.kind==='U') {
+      g.fillStyle='#fff'; g.beginPath(); g.moveTo(m.x,m.y-11); g.lineTo(m.x+11,m.y+8); g.lineTo(m.x-11,m.y+8); g.fill();
+      g.fillStyle='#000'; g.font='bold 12px system-ui'; g.textAlign='center'; g.fillText('?',m.x,m.y+6); return;
+    }
     g.save(); g.translate(m.x,m.y); g.rotate(m.a);
     g.beginPath();
     if (m.kind==='S') { g.moveTo(9,0); g.lineTo(-7,-8); g.lineTo(-4,0); g.lineTo(-7,8); g.fillStyle='#ffd33d'; }
@@ -173,9 +202,11 @@ cv.addEventListener('pointerdown', e => {
   if (!view) return;
   unlock();
   const b = cv.getBoundingClientRect(), x = e.clientX-b.left, y = e.clientY-b.top;
-  if (regionAt(x,y)) launch(x,y);
+  const r = regionAt(x,y);
+  if (!r) return;
+  if (paint !== null) r.color = paint; else launch(x,y);
 });
-function pick(k){ kind=k; $('bS').classList.toggle('on',k==='S'); $('bR').classList.toggle('on',k==='R'); }
+function pick(k){ kind=k; $('bS').classList.toggle('on',k==='S'); $('bR').classList.toggle('on',k==='R'); $('bU').classList.toggle('on',k==='U'); paint = null; }
 $('bS').onclick = () => pick('S');
 $('bR').onclick = () => pick('R');
 $('bW').onclick = () => {
@@ -188,6 +219,37 @@ $('bW').onclick = () => {
 };
 $('bM').onclick = () => { sound = !sound; $('bM').textContent = sound ? '🔊 Звук' : '🔇 Без звуку'; };
 $('bC').onclick = () => { things = []; booms = []; regions.forEach(r => r.until = 0); };
+$('bU').onclick = () => pick('U');
+const PANELS = {tH:'hist', tT:'pal', tQ:'help', tS:'set'};
+Object.entries(PANELS).forEach(([btn,id]) => $(btn).onclick = () => {
+  const open = $(id).hidden;
+  Object.values(PANELS).forEach(p => $(p).hidden = true);
+  $(id).hidden = !open;
+});
+[['Жовтий','#e3b80f'],['Темно-жовтий','#a88a0a'],['Оранжевий','#ee8a2b'],['Червоний','#e5534b'],['Темно-червоний','#9e2b2b'],['Зелений','#2ea866'],['Фіолетовий','#9461c9'],['Скинути','']].forEach(([name,color]) => {
+  const b = document.createElement('button');
+  b.innerHTML = `<span style="color:${color||'#8b949e'}">●</span> ${name}`;
+  b.onclick = () => { paint = color; $('pal').hidden = true; say('Фарбування: ' + name + ' (щоб запускати, обери тип цілі)'); };
+  $('pal').append(b);
+});
+$('tG').onclick = () => { grid = !grid; $('tG').classList.toggle('on',grid); };
+$('bA').onclick = () => { auto = !auto; $('bA').textContent = 'Авто-тривога: ' + (auto?'увімк.':'вимк.'); };
+$('plus').onclick = () => {
+  if (!view) return;
+  unlock();
+  for (let i=0;i<500;i++) {
+    const x = Math.random()*W, y = Math.random()*H;
+    if (regionAt(x,y)) return launch(x,y);
+  }
+};
+$('file').onchange = async e => {
+  try {
+    const o = JSON.parse(await e.target.files[0].text());
+    const list = o.features.map((f,i) => ({name: f.properties?.name || f.properties?.shapeName || 'Район ' + (i+1), geo: polys(f).map(p => p.map(ring => ring.map(([x,y]) => [x*K,-y]))), until:0, on:false})).filter(r => r.geo.length);
+    if (!list.length) throw 0;
+    regions = list; things = []; view = null; $('msg').textContent = ''; resize(); $('set').hidden = true;
+  } catch { say('Не вдалося прочитати файл GeoJSON'); }
+};
 addEventListener('resize', resize);
 load();
 requestAnimationFrame(frame);
